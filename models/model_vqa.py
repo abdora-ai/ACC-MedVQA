@@ -46,10 +46,13 @@ class MUMC_VQA(nn.Module):
             self.copy_params()
             self.momentum = 0.995
 
-    def forward(self, image, question, answer=None, alpha=0, k=None, train=True):
-        # 图像编码
+    def forward(self, image, question, answer=None, alpha=0, k=None, train=True,
+                contrastive_weight=0.0, contrastive_temp=0.5, hard_neg=0,
+                neg_source='batch'):
+        # encode the image once (shared by the generative and ACC branches)
         image_embeds = self.visual_encoder(image)
         image_atts = torch.ones(image_embeds.size()[:-1], dtype=torch.long).to(image.device)
+        answer_texts = list(answer) if (train and isinstance(answer, (list, tuple))) else None
         question = self.tokenizer(question, padding='longest', truncation=True, max_length=25, return_tensors="pt").to(image.device)
         answer = self.tokenizer(answer, padding='longest', return_tensors="pt").to(image.device)
 
@@ -99,7 +102,34 @@ class MUMC_VQA(nn.Module):
                                                   reduction='none',
                                                   )
             loss = answer_output.loss
-            loss = loss.sum() / image.size(0)   # image.size(0) = batch_size
+            loss_gen = loss.sum() / image.size(0)   # image.size(0) = batch_size
+
+            # ---- Answer-Contrastive Calibration (ACC) ----
+            # Align fine-tuning with the closed-set ranking used at test time:
+            # the gold answer's sequence log-likelihood must beat other in-batch
+            # answers' log-likelihoods (InfoNCE). contrastive_weight=0 -> exact baseline.
+            if contrastive_weight > 0:
+                if neg_source == 'global' and getattr(self, '_pool_ids', None) is not None:
+                    loss_con = self._global_neg_contrastive(
+                        question_output.last_hidden_state, question.attention_mask,
+                        answer.input_ids, answer.attention_mask, answer_texts,
+                        contrastive_temp)
+                elif hard_neg and hard_neg > 0 and getattr(self, '_pool_ids', None) is not None:
+                    loss_con = self._confusion_contrastive(
+                        question_output.last_hidden_state, question.attention_mask,
+                        answer.input_ids, answer.attention_mask, answer_texts,
+                        hard_neg, contrastive_temp)
+                else:
+                    loss_con = self._answer_contrastive(
+                        question_output.last_hidden_state, question.attention_mask,
+                        answer.input_ids, answer.attention_mask, contrastive_temp)
+                loss = loss_gen + contrastive_weight * loss_con
+                self.last_gen_loss = float(loss_gen.detach())
+                self.last_con_loss = float(loss_con.detach())
+            else:
+                loss = loss_gen
+                self.last_gen_loss = float(loss_gen.detach())
+                self.last_con_loss = 0.0
             return loss
 
         # test
@@ -126,6 +156,184 @@ class MUMC_VQA(nn.Module):
         for model_pair in self.model_pairs:
             for param, param_m in zip(model_pair[0].parameters(), model_pair[1].parameters()):
                 param_m.data = param_m.data * self.momentum + param.data * (1. - self.momentum)
+
+    def _answer_contrastive(self, question_states, question_atts, answer_ids, answer_atts, temp):
+        """Score every (question_i, answer_j) pair in the batch by the decoder's
+        summed-token log-likelihood (the same quantity the test-time ranker sums),
+        then apply an InfoNCE loss whose target is the gold answer (the diagonal).
+
+        Negatives are the other answers in the batch; answers identical to the gold
+        string are masked out so they are not penalised as negatives.
+        """
+        B = question_states.size(0)
+        Lq = question_states.size(1)
+        H = question_states.size(2)
+        La = answer_ids.size(1)
+
+        # pair grid: row i = question, column j = answer
+        qs_rep = question_states.unsqueeze(1).expand(B, B, Lq, H).reshape(B * B, Lq, H)
+        qa_rep = question_atts.unsqueeze(1).expand(B, B, Lq).reshape(B * B, Lq)
+        ans_ids = answer_ids.unsqueeze(0).expand(B, B, La).reshape(B * B, La)
+        ans_atts = answer_atts.unsqueeze(0).expand(B, B, La).reshape(B * B, La)
+
+        targets = ans_ids.masked_fill(ans_ids == self.tokenizer.pad_token_id, -100)
+
+        out = self.text_decoder(ans_ids,
+                                attention_mask=ans_atts,
+                                encoder_hidden_states=qs_rep,
+                                encoder_attention_mask=qa_rep,
+                                labels=targets,
+                                return_dict=True,
+                                reduction='none')
+
+        nll = out.loss.view(B, B)            # [i, j] = NLL(answer_j | question_i)
+        scores = -nll / temp                 # higher = more likely
+
+        # do not treat answers identical to the gold as negatives
+        eq = (answer_ids.unsqueeze(0) == answer_ids.unsqueeze(1)).all(dim=2)  # [B, B]
+        eye = torch.eye(B, dtype=torch.bool, device=scores.device)
+        scores = scores.masked_fill(eq & ~eye, float('-inf'))
+
+        labels = torch.arange(B, device=scores.device)
+        return F.cross_entropy(scores, labels)
+
+    def _global_neg_contrastive(self, question_states, question_atts, gold_ids, gold_atts,
+                                gold_texts, temp):
+        """ACC with negatives sampled randomly from the full answer pool (global negatives)
+        rather than the in-batch answers. Uses the same number of negatives as the batch
+        size so the loss magnitude is comparable to in-batch ACC.
+        gold_texts is used only for false-negative masking (same string as gold).
+        """
+        device = question_states.device
+        if self._pool_ids.device != device:
+            self._pool_ids = self._pool_ids.to(device)
+            self._pool_atts = self._pool_atts.to(device)
+        pool_ids, pool_atts = self._pool_ids, self._pool_atts
+        B = question_states.size(0)
+        P = pool_ids.size(0)
+        pad = self.tokenizer.pad_token_id
+        M = B  # same number of negatives as batch size
+
+        # sample M random indices from the pool per question, mask gold duplicates
+        gold_norm = [str(t).replace('[SEP]', '').strip() for t in gold_texts]
+        neg_ids_list, neg_atts_list = [], []
+        for i in range(B):
+            # build a mask excluding gold string matches
+            valid = torch.ones(P, dtype=torch.bool)
+            for idx in self._pool_text_to_idx.get(gold_norm[i], []):
+                valid[idx] = False
+            valid_idx = valid.nonzero(as_tuple=True)[0]
+            perm = torch.randperm(len(valid_idx), device=valid_idx.device)[:M]
+            sampled = valid_idx[perm]
+            neg_ids_list.append(pool_ids[sampled])
+            neg_atts_list.append(pool_atts[sampled])
+        neg_ids = torch.stack(neg_ids_list, dim=0)   # [B, M, L]
+        neg_atts = torch.stack(neg_atts_list, dim=0)
+
+        # score each negative per question
+        neg_ids_flat = neg_ids.reshape(B * M, -1)
+        neg_atts_flat = neg_atts.reshape(B * M, -1)
+        q_states_rep = question_states.unsqueeze(1).expand(B, M, -1, -1).reshape(B * M, -1, question_states.size(-1))
+        q_atts_rep = question_atts.unsqueeze(1).expand(B, M, -1).reshape(B * M, -1)
+
+        tgt_neg = neg_ids_flat.masked_fill(neg_ids_flat == pad, -100)
+        out_neg = self.text_decoder(neg_ids_flat, attention_mask=neg_atts_flat,
+                                    encoder_hidden_states=q_states_rep,
+                                    encoder_attention_mask=q_atts_rep,
+                                    labels=tgt_neg, return_dict=True, reduction='none')
+        neg_scores = -out_neg.loss.view(B, M)   # [B, M]
+
+        # gold score
+        tgt_gold = gold_ids.masked_fill(gold_ids == pad, -100)
+        out_gold = self.text_decoder(gold_ids, attention_mask=gold_atts,
+                                     encoder_hidden_states=question_states,
+                                     encoder_attention_mask=question_atts,
+                                     labels=tgt_gold, return_dict=True, reduction='none')
+        gold_scores = -out_gold.loss   # [B]
+
+        logits = torch.cat([gold_scores.unsqueeze(1), neg_scores], dim=1) / temp
+        labels = torch.zeros(B, dtype=torch.long, device=device)
+        return F.cross_entropy(logits, labels)
+
+    def set_answer_pool(self, pool_ids, pool_atts, pool_norm_texts):
+        """Register the candidate answer list (tokenised as 'pre_answer(a)+eos') used
+        for mining hard negatives during Confusion-Calibrated Fine-tuning."""
+        self._pool_ids = pool_ids
+        self._pool_atts = pool_atts
+        self._pool_norm = pool_norm_texts
+        self._pool_text_to_idx = {}
+        for idx, t in enumerate(pool_norm_texts):
+            self._pool_text_to_idx.setdefault(t, []).append(idx)
+
+    def _confusion_contrastive(self, question_states, question_atts, gold_ids, gold_atts,
+                               gold_texts, M, temp):
+        """Confusion-Calibrated Fine-tuning: instead of random in-batch negatives,
+        contrast the gold answer against the answers the current model itself ranks
+        highest among the candidate list (its actual confusions for this image),
+        mined cheaply by first-token probability (the same pruning the test ranker uses).
+        Candidates whose normalised string equals the gold are masked out.
+        """
+        device = question_states.device
+        if self._pool_ids.device != device:
+            self._pool_ids = self._pool_ids.to(device)
+            self._pool_atts = self._pool_atts.to(device)
+        pool_ids, pool_atts = self._pool_ids, self._pool_atts
+        B = question_states.size(0)
+        P = pool_ids.size(0)
+        pad = self.tokenizer.pad_token_id
+
+        # ---- 1) mine top-M hard negatives by first-token probability ----
+        start_ids = gold_ids[:, 0:1]  # [B,1] CLS/BOS
+        start_out = self.text_decoder(start_ids,
+                                       encoder_hidden_states=question_states,
+                                       encoder_attention_mask=question_atts,
+                                       return_dict=True,
+                                       reduction='none')
+        first_probs = F.softmax(start_out.logits[:, 0, :], dim=1)   # [B, vocab]
+        pool_first = pool_ids[:, 1]                                  # [P]
+        cand_first = first_probs.index_select(1, pool_first)        # [B, P]
+
+        # do not mine the gold answer itself (false negatives)
+        gold_norm = [str(t).replace('[SEP]', '').strip() for t in gold_texts]
+        fn_mask = torch.zeros(B, P, dtype=torch.bool)
+        for i, g in enumerate(gold_norm):
+            for idx in self._pool_text_to_idx.get(g, []):
+                fn_mask[i, idx] = True
+        cand_first = cand_first.masked_fill(fn_mask.to(device), -1.0)
+
+        M = min(M, P)
+        topm = cand_first.topk(M, dim=1).indices                    # [B, M]
+
+        # ---- 2) score mined negatives under their question (full-sequence) ----
+        mined_ids = pool_ids[topm.reshape(-1)]                      # [B*M, Lp]
+        mined_atts = pool_atts[topm.reshape(-1)]
+        q_states_m = tile(question_states, 0, M)
+        q_atts_m = tile(question_atts, 0, M)
+        mined_targets = mined_ids.masked_fill(mined_ids == pad, -100)
+        mined_out = self.text_decoder(mined_ids,
+                                      attention_mask=mined_atts,
+                                      encoder_hidden_states=q_states_m,
+                                      encoder_attention_mask=q_atts_m,
+                                      labels=mined_targets,
+                                      return_dict=True,
+                                      reduction='none')
+        mined_score = -mined_out.loss.view(B, M)                    # [B, M] log-likelihood
+
+        # ---- 3) gold score in the same space ----
+        gold_targets = gold_ids.masked_fill(gold_ids == pad, -100)
+        gold_out = self.text_decoder(gold_ids,
+                                     attention_mask=gold_atts,
+                                     encoder_hidden_states=question_states,
+                                     encoder_attention_mask=question_atts,
+                                     labels=gold_targets,
+                                     return_dict=True,
+                                     reduction='none')
+        gold_score = -gold_out.loss                                 # [B]
+
+        # ---- 4) InfoNCE with the gold as the positive (column 0) ----
+        logits = torch.cat([gold_score.unsqueeze(1), mined_score], dim=1) / temp
+        labels = torch.zeros(B, dtype=torch.long, device=device)
+        return F.cross_entropy(logits, labels)
 
     def rank_answer(self, question_states, question_atts, answer_ids, answer_atts, k):
 

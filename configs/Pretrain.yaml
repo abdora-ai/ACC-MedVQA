@@ -1,20 +1,22 @@
+# Pre-training config, unchanged from MUMC. Re-running pre-training is optional:
+# our experiments load the released MUMC checkpoint as-is.
 # each train_file (json) contains a python list where each item is {'image': img_path, 'caption': text or list_of_text }
 train_file: [
-    '/mnt/sda/lpf/data/medical/medical_image_caption/medicat/medicat_full.json',
-    '/mnt/sda/lpf/data/medical/medical_image_caption/clef2022/clef2022_train.json',
-    '/mnt/sda/lpf/data/medical/medical_image_caption/clef2022/clef2022_val.json',
-    '/mnt/sda/lpf/data/medical/medical_image_caption/roco/roco_train.json',
-    '/mnt/sda/lpf/data/medical/medical_image_caption/roco/roco_val.json',
-    '/mnt/sda/lpf/data/medical/medical_image_caption/roco/roco_test.json',
+    './data/medical_image_caption/medicat/medicat_full.json',
+    './data/medical_image_caption/clef2022/clef2022_train.json',
+    './data/medical_image_caption/clef2022/clef2022_val.json',
+    './data/medical_image_caption/roco/roco_train.json',
+    './data/medical_image_caption/roco/roco_val.json',
+    './data/medical_image_caption/roco/roco_test.json',
 ]
-image_root: '/mnt/sda/lpf/data/medical/medical_image_caption/'
+image_root: './data/medical_image_caption/'
 
 text_config: 'bert-base-uncased'
 bert_config: 'configs/config_bert.json'
 
 
-vision_deit_path: '/mnt/sda/lpf/weights/pre_training/vision_pth/deit_base_patch16_224.pth'
-vit_mae_pretrain_path: '/mnt/sda/lpf/weights/pre_training/vision_pth/mae_pretrain_vit_base.pth'
+vision_deit_path: './weights/deit_base_patch16_224.pth'
+vit_mae_pretrain_path: './weights/mae_pretrain_vit_base.pth'
 
 image_res: 256
 vision_width: 768

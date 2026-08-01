@@ -1,26 +1,28 @@
+# Dataset paths: relative to the repository root by default.
+# Point them at your own copy of the data if it lives elsewhere.
 rad:
-  train_file: [ '/mnt/sda/lpf/data/vqa/data_RAD/trainset.json' ]
-  test_file: [ '/mnt/sda/lpf/data/vqa/data_RAD/testset.json' ]
-  answer_list: '/mnt/sda/lpf/data/vqa/data_RAD/answer_all_list.json'
-  vqa_root: '/mnt/sda/lpf/data/vqa/data_RAD/images/'  # vqa_rad
+  train_file: [ './data/data_RAD/trainset.json' ]
+  test_file: [ './data/data_RAD/testset.json' ]
+  answer_list: './data/data_RAD/answer_list.json'
+  vqa_root: './data/data_RAD/images/'  # vqa_rad
 pathvqa:
-  train_file: [ '/mnt/sda/lpf/data/vqa/data_PathVQA/pathvqa_train.json',
-                '/mnt/sda/lpf/data/vqa/data_PathVQA/pathvqa_val.json' ]
-  test_file: [ '/mnt/sda/lpf/data/vqa/data_PathVQA/pathvqa_test.json' ]
-  answer_list: '/mnt/sda/lpf/data/vqa/data_PathVQA/answer_trainval_list.json'
-  vqa_root: '/mnt/sda/lpf/data/vqa/data_PathVQA/images/'
+  train_file: [ './data/data_PathVQA/pathvqa_train.json',
+                './data/data_PathVQA/pathvqa_val.json' ]
+  test_file: [ './data/data_PathVQA/pathvqa_test.json' ]
+  answer_list: './data/data_PathVQA/answer_trainval_list.json'
+  vqa_root: './data/data_PathVQA/images/'
 slake:
-  train_file: [ '/mnt/sda/lpf/data/vqa/data_Slake/en/slake_train.json',
-                '/mnt/sda/lpf/data/vqa/data_Slake/en/slake_val.json' ]
-  test_file: [ '/mnt/sda/lpf/data/vqa/data_Slake/en/slake_test.json' ]
-  answer_list: '/mnt/sda/lpf/data/vqa/data_Slake/en/answer_trainval_list.json'
-  vqa_root: '/mnt/sda/lpf/data/vqa/data_Slake/imgs/'  # slake
+  train_file: [ './data/data_Slake/slake_train.json',
+                './data/data_Slake/slake_val.json' ]
+  test_file: [ './data/data_Slake/slake_test.json' ]
+  answer_list: './data/data_Slake/answer_list.json'
+  vqa_root: './data/data_Slake/imgs/'  # slake
 med2019:
-  train_file: [ '/mnt/sda/lpf/data/vqa/vqa_med/2019/vqa_med_2019_train.json',
-                '/mnt/sda/lpf/data/vqa/vqa_med/2019/vqa_med_2019_valid.json' ]
-  test_file: [ '/mnt/sda/lpf/data/vqa/vqa_med/2019/vqa_med_2019_test.json' ]
-  answer_list: '/mnt/sda/lpf/data/vqa/vqa_med/2019/answer_trainval_list.json'
-  vqa_root: '/mnt/sda/lpf/data/vqa/vqa_med/2019/images/'
+  train_file: [ './data/vqa_med_2019/vqa_med_2019_train.json',
+                './data/vqa_med_2019/vqa_med_2019_valid.json' ]
+  test_file: [ './data/vqa_med_2019/vqa_med_2019_test.json' ]
+  answer_list: './data/vqa_med_2019/answer_trainval_list.json'
+  vqa_root: './data/vqa_med_2019/images/'
 
 image_res: 384      # 480  384  256
 batch_size_train: 8
@@ -35,8 +37,16 @@ eos: '[SEP]'
 bert_config: 'configs/config_bert.json'
 
 # optimizer
-init_lr: 2e-5
+init_lr: 2.0e-5
 weight_decay: 0.05
 #min_lr: 0
-min_lr: 1e-8
+min_lr: 1.0e-8
 max_epoch: 40
+
+# Answer Contrastive Calibration (ACC) defaults; overridden by the CLI flags in
+# train_vqa.py (--contrastive_weight / --contrastive_temp / --neg_source / --hard_neg).
+# contrastive_weight: 0.0 reproduces the MUMC baseline exactly.
+contrastive_weight: 0.0
+contrastive_temp: 0.5
+neg_source: 'batch'
+hard_neg: 0

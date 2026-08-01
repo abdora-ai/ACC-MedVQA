@@ -1,0 +1,21 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+
+# IDE
+.idea/
+.vscode/
+
+# data, weights and run artifacts
+data/
+output/
+pretrain/
+*.pth
+*.pt
+*.ckpt
+log.txt
+
+# OS
+.DS_Store
+Thumbs.db
