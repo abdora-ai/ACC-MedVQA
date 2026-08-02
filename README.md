@@ -3,7 +3,6 @@
 Official implementation of **Answer Contrastive Calibration (ACC)**, accepted at **ELAMI 2026** (International Workshop on Emerging LLM/LMM Applications in Medical Imaging), held in conjunction with **MICCAI 2026**.
 
 Alireza Kheyrkhah, Amir Hossein Saleknia, Reza Azad, Ulas Bagci, Alaa Sulaiman<br>
-*Abdora Research Group*
 
 > Generative medical VQA models are **trained** to maximise the likelihood of a single gold answer, but at test time they are **deployed as rankers** that score a fixed candidate answer list by conditional generation likelihood. Maximum likelihood pushes the gold score up and says nothing about confusable competitors, so a fluent decoder can rank a clinically wrong answer first. ACC closes this training–inference gap directly in the ranking score space: for every question in a mini-batch, all batch answers are scored with the *same* summed token log-likelihood used by the inference ranker, and an InfoNCE loss drives the gold answer above its in-batch competitors, which act as semantically meaningful hard negatives.
 
@@ -199,7 +198,7 @@ fig/                figures used in this README
 
 ## Citation
 
-If you find this work useful, please cite our paper and the MUMC baseline:
+If you find this work useful, please cite our paper:
 
 ```bibtex
 @inproceedings{kheyrkhah2026acc,
@@ -211,15 +210,6 @@ If you find this work useful, please cite our paper and the MUMC baseline:
   year      = {2026}
 }
 
-@inproceedings{li2023masked,
-  title     = {Masked Vision and Language Pre-training with Unimodal and Multimodal
-               Contrastive Losses for Medical Visual Question Answering},
-  author    = {Li, Pengfei and Liu, Gang and He, Jinlong and Zhao, Zixu and Zhong, Shenjun},
-  booktitle = {Medical Image Computing and Computer Assisted Intervention (MICCAI)},
-  pages     = {374--383},
-  year      = {2023},
-  publisher = {Springer Nature Switzerland}
-}
 ```
 
 ## Acknowledgements
